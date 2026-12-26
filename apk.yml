@@ -1,0 +1,296 @@
+name: APK
+on:
+  push:
+  workflow_dispatch:
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: '17' }
+      - uses: gradle/actions/setup-gradle@v3
+        with: { gradle-version: '8.7' }
+      - name: Proje dosyalari
+        run: |
+          mkdir -p app/src/main/java/com/benim/launcher
+          cat > settings.gradle <<'EOF'
+          pluginManagement { repositories { google(); mavenCentral(); gradlePluginPortal() } }
+          dependencyResolutionManagement { repositories { google(); mavenCentral() } }
+          include ':app'
+          EOF
+          cat > app/build.gradle <<'EOF'
+          plugins { id 'com.android.application' version '8.5.2' }
+          android {
+              namespace 'com.benim.launcher'
+              compileSdk 34
+              defaultConfig { applicationId 'com.benim.launcher'; minSdk 26; targetSdk 34; versionCode 2; versionName '1.1' }
+          }
+          EOF
+          cat > app/src/main/AndroidManifest.xml <<'EOF'
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+            <queries><intent>
+              <action android:name="android.intent.action.MAIN"/>
+              <category android:name="android.intent.category.LAUNCHER"/>
+            </intent></queries>
+            <application android:label="Benim Launcher" android:theme="@android:style/Theme.Material.NoActionBar">
+              <activity android:name=".MainActivity" android:exported="true" android:launchMode="singleTask"
+                  android:windowSoftInputMode="adjustPan">
+                <intent-filter>
+                  <action android:name="android.intent.action.MAIN"/>
+                  <category android:name="android.intent.category.HOME"/>
+                  <category android:name="android.intent.category.DEFAULT"/>
+                  <category android:name="android.intent.category.LAUNCHER"/>
+                </intent-filter>
+              </activity>
+            </application>
+          </manifest>
+          EOF
+          cat > app/src/main/java/com/benim/launcher/MainActivity.java <<'EOF'
+          package com.benim.launcher;
+
+          import android.app.Activity;
+          import android.content.*;
+          import android.content.pm.*;
+          import android.graphics.*;
+          import android.graphics.drawable.*;
+          import android.os.Bundle;
+          import android.text.*;
+          import android.view.*;
+          import android.widget.*;
+          import java.text.Collator;
+          import java.util.*;
+
+          public class MainActivity extends Activity {
+              private final List<ResolveInfo> apps = new ArrayList<>();
+              private Pager pager;
+              private LinearLayout pages, dock;
+              private EditText search;
+              private SharedPreferences prefs;
+
+              int dp(int v) { return Math.round(v * getResources().getDisplayMetrics().density); }
+
+              GradientDrawable round(int color, int radius) {
+                  GradientDrawable g = new GradientDrawable();
+                  g.setColor(color);
+                  g.setCornerRadius(dp(radius));
+                  return g;
+              }
+
+              @Override public void onCreate(Bundle b) {
+                  super.onCreate(b);
+                  prefs = getSharedPreferences("p", 0);
+                  LinearLayout root = new LinearLayout(this);
+                  root.setOrientation(LinearLayout.VERTICAL);
+                  root.setFitsSystemWindows(true);
+                  root.setBackground(new GradientDrawable(GradientDrawable.Orientation.TL_BR,
+                          new int[]{0xFF1E3C72, 0xFF7B4397, 0xFFDC6E55}));
+
+                  TextClock clock = new TextClock(this);
+                  clock.setFormat24Hour("HH:mm");
+                  clock.setFormat12Hour("HH:mm");
+                  clock.setTextSize(56);
+                  clock.setTextColor(Color.WHITE);
+                  clock.setGravity(Gravity.CENTER);
+                  root.addView(clock);
+
+                  pager = new Pager(this);
+                  pages = new LinearLayout(this);
+                  pager.addView(pages);
+                  root.addView(pager, new LinearLayout.LayoutParams(-1, 0, 1));
+                  pager.addOnLayoutChangeListener((v, l, t, r, bt, ol, ot, or, ob) -> {
+                      if (r - l != or - ol || bt - t != ob - ot) pager.post(this::fill);
+                  });
+
+                  search = new EditText(this);
+                  search.setHint("Ara");
+                  search.setSingleLine();
+                  search.setGravity(Gravity.CENTER);
+                  search.setTextColor(Color.WHITE);
+                  search.setHintTextColor(0xCCFFFFFF);
+                  search.setBackground(round(0x33FFFFFF, 20));
+                  search.setPadding(dp(24), dp(8), dp(24), dp(8));
+                  LinearLayout.LayoutParams sp = new LinearLayout.LayoutParams(dp(220), -2);
+                  sp.gravity = Gravity.CENTER_HORIZONTAL;
+                  root.addView(search, sp);
+                  search.addTextChangedListener(new TextWatcher() {
+                      public void beforeTextChanged(CharSequence s, int a, int c, int d) {}
+                      public void onTextChanged(CharSequence s, int a, int c, int d) {}
+                      public void afterTextChanged(Editable e) { pager.page = 0; pager.scrollTo(0, 0); fill(); }
+                  });
+
+                  dock = new LinearLayout(this);
+                  dock.setBackground(round(0x44FFFFFF, 32));
+                  dock.setPadding(0, dp(12), 0, dp(12));
+                  LinearLayout.LayoutParams dl = new LinearLayout.LayoutParams(-1, -2);
+                  dl.setMargins(dp(12), dp(12), dp(12), dp(12));
+                  root.addView(dock, dl);
+                  setContentView(root);
+              }
+
+              @Override public void onResume() {
+                  super.onResume();
+                  apps.clear();
+                  PackageManager pm = getPackageManager();
+                  Intent i = new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER);
+                  for (ResolveInfo r : pm.queryIntentActivities(i, 0))
+                      if (!r.activityInfo.packageName.equals(getPackageName())) apps.add(r);
+                  Collator c = Collator.getInstance(new Locale("tr"));
+                  apps.sort((a, b) -> c.compare(a.loadLabel(pm).toString(), b.loadLabel(pm).toString()));
+                  fill();
+              }
+
+              @Override protected void onNewIntent(Intent i) {
+                  super.onNewIntent(i);
+                  search.setText("");
+                  search.clearFocus();
+                  pager.page = 0;
+                  pager.smoothScrollTo(0, 0);
+              }
+
+              @Override public void onBackPressed() { search.setText(""); search.clearFocus(); }
+
+              List<String> dockList() {
+                  String s = prefs.getString("dock", null);
+                  List<String> list = new ArrayList<>();
+                  if (s != null) {
+                      for (String p : s.split(",")) if (!p.isEmpty()) list.add(p);
+                      return list;
+                  }
+                  Intent[] defaults = {
+                      new Intent(Intent.ACTION_DIAL),
+                      new Intent(Intent.ACTION_SENDTO, android.net.Uri.parse("smsto:")),
+                      new Intent(Intent.ACTION_VIEW, android.net.Uri.parse("https://google.com")),
+                      new Intent("android.media.action.IMAGE_CAPTURE")};
+                  for (Intent i : defaults) {
+                      ResolveInfo r = getPackageManager().resolveActivity(i, 0);
+                      if (r == null) continue;
+                      for (ResolveInfo a : apps)
+                          if (a.activityInfo.packageName.equals(r.activityInfo.packageName)
+                                  && !list.contains(a.activityInfo.packageName))
+                              list.add(a.activityInfo.packageName);
+                  }
+                  return list;
+              }
+
+              void fill() {
+                  if (dock == null) return;
+                  dock.removeAllViews();
+                  List<String> pinned = dockList();
+                  for (String p : pinned)
+                      for (ResolveInfo a : apps)
+                          if (a.activityInfo.packageName.equals(p)) {
+                              dock.addView(icon(a, false), new LinearLayout.LayoutParams(0, -2, 1));
+                              break;
+                          }
+                  pages.removeAllViews();
+                  int w = pager.getWidth(), h = pager.getHeight();
+                  if (w == 0) return;
+                  Locale tr = new Locale("tr");
+                  String q = search.getText().toString().toLowerCase(tr);
+                  List<ResolveInfo> shown = new ArrayList<>();
+                  for (ResolveInfo a : apps) {
+                      boolean match = a.loadLabel(getPackageManager()).toString().toLowerCase(tr).contains(q);
+                      if (match && (!q.isEmpty() || !pinned.contains(a.activityInfo.packageName))) shown.add(a);
+                  }
+                  int rows = Math.max(1, h / dp(84)), per = rows * 7;
+                  for (int start = 0; start < shown.size(); start += per) {
+                      GridLayout grid = new GridLayout(this);
+                      grid.setColumnCount(7);
+                      for (int k = start; k < Math.min(start + per, shown.size()); k++) {
+                          GridLayout.LayoutParams lp = new GridLayout.LayoutParams();
+                          lp.width = w / 7;
+                          lp.height = h / rows;
+                          grid.addView(icon(shown.get(k), true), lp);
+                      }
+                      pages.addView(grid, new LinearLayout.LayoutParams(w, h));
+                  }
+              }
+
+              Bitmap squircle(Drawable d) {
+                  int s = dp(46);
+                  Bitmap bmp = Bitmap.createBitmap(s, s, Bitmap.Config.ARGB_8888);
+                  Canvas c = new Canvas(bmp);
+                  Path path = new Path();
+                  path.addRoundRect(new RectF(0, 0, s, s), s * .23f, s * .23f, Path.Direction.CW);
+                  c.clipPath(path);
+                  if (d instanceof AdaptiveIconDrawable) {
+                      AdaptiveIconDrawable a = (AdaptiveIconDrawable) d;
+                      for (Drawable layer : new Drawable[]{a.getBackground(), a.getForeground()}) {
+                          if (layer == null) continue;
+                          layer.setBounds(-s / 4, -s / 4, s + s / 4, s + s / 4);
+                          layer.draw(c);
+                      }
+                  } else {
+                      c.drawColor(Color.WHITE);
+                      d.setBounds(s / 10, s / 10, s - s / 10, s - s / 10);
+                      d.draw(c);
+                  }
+                  return bmp;
+              }
+
+              View icon(ResolveInfo a, boolean label) {
+                  PackageManager pm = getPackageManager();
+                  String pkg = a.activityInfo.packageName;
+                  LinearLayout box = new LinearLayout(this);
+                  box.setOrientation(LinearLayout.VERTICAL);
+                  box.setGravity(Gravity.CENTER_HORIZONTAL);
+                  ImageView img = new ImageView(this);
+                  img.setImageBitmap(squircle(a.loadIcon(pm)));
+                  box.addView(img, new LinearLayout.LayoutParams(dp(46), dp(46)));
+                  if (label) {
+                      TextView t = new TextView(this);
+                      t.setText(a.loadLabel(pm));
+                      t.setTextColor(Color.WHITE);
+                      t.setTextSize(10);
+                      t.setSingleLine();
+                      t.setEllipsize(TextUtils.TruncateAt.END);
+                      t.setGravity(Gravity.CENTER);
+                      t.setPadding(dp(2), dp(4), dp(2), 0);
+                      box.addView(t, new LinearLayout.LayoutParams(-1, -2));
+                  }
+                  box.setOnClickListener(v -> startActivity(new Intent(Intent.ACTION_MAIN)
+                          .addCategory(Intent.CATEGORY_LAUNCHER)
+                          .setClassName(pkg, a.activityInfo.name)
+                          .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)));
+                  box.setOnLongClickListener(v -> {
+                      List<String> list = dockList();
+                      if (!list.remove(pkg)) {
+                          if (list.size() >= 7) {
+                              Toast.makeText(this, "Alt çubuk dolu", Toast.LENGTH_SHORT).show();
+                              return true;
+                          }
+                          list.add(pkg);
+                      }
+                      prefs.edit().putString("dock", String.join(",", list)).apply();
+                      fill();
+                      return true;
+                  });
+                  return box;
+              }
+
+              static class Pager extends HorizontalScrollView {
+                  int page = 0;
+                  Pager(Context c) { super(c); setHorizontalScrollBarEnabled(false); }
+                  @Override public boolean onTouchEvent(MotionEvent e) {
+                      if (e.getAction() != MotionEvent.ACTION_UP) return super.onTouchEvent(e);
+                      MotionEvent cancel = MotionEvent.obtain(e);
+                      cancel.setAction(MotionEvent.ACTION_CANCEL);
+                      super.onTouchEvent(cancel);
+                      cancel.recycle();
+                      int w = getWidth(), diff = getScrollX() - page * w;
+                      int last = Math.max(0, ((ViewGroup) getChildAt(0)).getChildCount() - 1);
+                      if (diff > w / 6) page++;
+                      else if (diff < -w / 6) page--;
+                      page = Math.max(0, Math.min(page, last));
+                      smoothScrollTo(page * w, 0);
+                      return true;
+                  }
+              }
+          }
+          EOF
+      - name: Derle
+        run: gradle :app:assembleDebug
+      - uses: actions/upload-artifact@v4
+        with:
+          name: BenimLauncher
+          path: app/build/outputs/apk/debug/app-debug.apk
